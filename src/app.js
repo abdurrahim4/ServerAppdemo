@@ -25,7 +25,10 @@ const orderSchema=z.object({branchId:text,orderType:z.enum(['delivery','pickup']
 const settingsSchema=z.object({available:z.boolean().optional(),hours:z.object({open:z.string().regex(/^\d\d:\d\d$/),close:z.string().regex(/^\d\d:\d\d$/)}).optional(),phone:z.string().max(40).optional()});
 async function validateProductGroups(ids,branchId){if(new Set(ids).size!==ids.length)fail(400,'Duplicate customization group');const groups=await list('customization-groups');for(const id of ids){if(!groups.some(g=>g.id===id&&(g.global===true||g.branchId===branchId)))fail(400,'Invalid customization group for branch');}}
 export function createApp(io){
- const app=express();app.disable('x-powered-by');app.use(helmet());
+ const app=express();
+  app.set('trust proxy', 'loopback');
+
+ app.disable('x-powered-by');app.use(helmet());
  app.set('trust proxy', 'loopback');
  app.use(cors());
  // Parse JSON request bodies for login, checkout and management routes.
