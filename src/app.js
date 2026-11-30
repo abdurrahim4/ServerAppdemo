@@ -164,9 +164,9 @@ export function createApp(io){
    res.json({data:await unregisterOrderPush(req.user,body)});
  }));
 
- app.get('/api/v1/management/orders',auth,onlySuper,wrap(async(req,res)=>{res.json(await getOrderPage(null,{status:req.query.status,limit:Math.min(100,Math.max(1,Number(req.query.limit)||30)),offset:Math.max(0,Number(req.query.offset)||0)}));}));
+ app.get('/api/v1/management/orders',auth,onlySuper,wrap(async(req,res)=>{res.json(await getOrderPage(null,{status:req.query.status,recent:req.query.recent==='1',limit:Math.min(100,Math.max(1,Number(req.query.limit)||30)),offset:Math.max(0,Number(req.query.offset)||0)}));}));
  const branch='/api/v1/management/branches/:branchId';app.use(branch,auth,access);
- app.get(branch+'/orders',wrap(async(req,res)=>{res.json(await getOrderPage(req.params.branchId,{status:req.query.status,limit:Math.min(100,Math.max(1,Number(req.query.limit)||20)),offset:Math.max(0,Number(req.query.offset)||0)}));}));
+ app.get(branch+'/orders',wrap(async(req,res)=>{res.json(await getOrderPage(req.params.branchId,{status:req.query.status,recent:req.query.recent==='1',limit:Math.min(100,Math.max(1,Number(req.query.limit)||20)),offset:Math.max(0,Number(req.query.offset)||0)}));}));
  // Super Admin only: permanent removal. Target one indexed record, never scan all orders.
  app.delete(branch+'/orders/:orderId/permanent',onlySuper,wrap(async(req,res)=>{
    const {branchId,orderId}=req.params;

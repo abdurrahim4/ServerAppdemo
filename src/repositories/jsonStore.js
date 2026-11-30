@@ -140,9 +140,25 @@ export async function updateOrderRecord(branchId,id,oldStatus,patch) {
  if(mode!=='mongodb_v2')return mutate('orders',rows=>{const x=rows.find(o=>o.id===id&&o.branchId===branchId&&o.status===oldStatus);if(!x)return null;Object.assign(x,patch);return structuredClone(x);});
  const db=await mongoCollection();const result=await db.collection('orders').findOneAndUpdate({id,branchId,status:oldStatus},{$set:{status:patch.status,updatedAt:patch.updatedAt,cancellationReason:patch.cancellationReason},$push:{history:patch.historyEntry}},{returnDocument:'after',projection:{_id:0}});return result;
 }
-export async function getOrderPage(branchId,{status,limit=20,offset=0}={}){
- if(mode!=='mongodb_v2'){let rows=(await list('orders')).filter(o=>(branchId===null||o.branchId===branchId)&&(!status||o.status===status)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));return {data:rows.slice(offset,offset+limit),pagination:{total:rows.length,limit,offset}};}
- const db=await mongoCollection();const filter={...(branchId===null?{}:{branchId}),...(status?{status}:{})};const col=db.collection('orders');
+// Warsaw calendar days, independent of the server timezone and DST.
+export function warsawYesterdayStart(now=new Date()){
+ const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit'});
+ const parts=Object.fromEntries(fmt.formatToParts(now).map(p=>[p.type,p.value]));
+ const target=new Date(Date.UTC(+parts.year,+parts.month-1,+parts.day-1));
+ // Warsaw midnight is always unambiguous. Find the first instant of that local date.
+ const key=fmt.format(target); // UTC midnight is already the target date in Warsaw.
+ let lo=target.getTime()-4*3600000,hi=target.getTime();
+ while(hi-lo>1){const mid=Math.floor((lo+hi)/2);if(fmt.format(new Date(mid))===key)hi=mid;else lo=mid;}
+ return new Date(hi).toISOString();
+}
+const unfinishedStatuses=['new','preparing','delivering'];
+export async function getOrderPage(branchId,{status,limit=20,offset=0,recent=false}={}){
+ const cutoff=recent?warsawYesterdayStart():null;
+ const active=unfinishedStatuses.includes(status);
+ const filter={...(branchId===null?{}:{branchId}),...(status?{status}:{})};
+ if(cutoff&&!active){if(status)filter.createdAt={$gte:cutoff};else filter.$or=[{createdAt:{$gte:cutoff}},{status:{$in:unfinishedStatuses}}];}
+ if(mode!=='mongodb_v2'){let rows=(await list('orders')).filter(o=>(branchId===null||o.branchId===branchId)&&(!status||o.status===status)&&(!cutoff||unfinishedStatuses.includes(o.status)||o.createdAt>=cutoff)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));return {data:rows.slice(offset,offset+limit),pagination:{total:rows.length,limit,offset}};}
+ const db=await mongoCollection();const col=db.collection('orders');
  const [data,total]=await Promise.all([col.find(filter,{projection:{_id:0}}).sort({createdAt:-1,id:-1}).skip(Math.min(100000,Math.max(0,offset))).limit(Math.min(100,Math.max(1,limit))).toArray(),col.countDocuments(filter)]);return {data,pagination:{total,limit,offset}};
 }
 export async function v2db(){if(mode!=='mongodb_v2')throw Error('Set STORAGE_DRIVER=mongodb_v2');return mongoCollection();}
