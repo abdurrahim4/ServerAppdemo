@@ -14,8 +14,9 @@ async function allocateMongoOrderNumber(db, session) {
 }
 export class OrderError extends Error { constructor(message,status=400){super(message);this.status=status;} }
 export async function priceOrder(body) {
- const branches=await list('branches');
- if(!branches.some(b=>b.id===body.branchId&&b.available)) throw new OrderError('Branch unavailable');
+ const branch=await findRecord('branches',{id:body.branchId});
+ if(!branch||branch.deletedAt||!branch.available) throw new OrderError('Branch unavailable');
+ if(body.orderType!=='pickup'&&branch.deliveryEnabled===false)throw new OrderError('Delivery temporarily unavailable; pickup is available',409);
  const products=storageMode()==='mongodb-v2'?[]:await list('products'), groups=storageMode()==='mongodb-v2'?[]:await list('customization-groups');
  const db=storageMode()==='mongodb-v2'?await v2db():null;
  if(!Array.isArray(body.items)||!body.items.length||body.items.length>40) throw new OrderError('Invalid cart');

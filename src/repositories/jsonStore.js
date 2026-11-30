@@ -178,9 +178,19 @@ export async function deleteDeliveryPromotion(id) {
  return mutate('delivery-promotions',rows=>{const i=rows.findIndex(x=>x.id===id);if(i<0)return false;rows.splice(i,1);return true;});
 }
 export async function getActiveDeliveryBranches(exceptId=null){
- if(mode==='mongodb_v2'){const db=await mongoCollection();return db.collection('branches').find({available:true,deletedAt:null,...(exceptId?{id:{$ne:exceptId}}:{})},{projection:{_id:0,id:1,name:1,latitude:1,longitude:1,available:1}}).toArray();}
- return (await list('branches')).filter(b=>b.available&&!b.deletedAt&&b.id!==exceptId);
+ if(mode==='mongodb_v2'){const db=await mongoCollection();return db.collection('branches').find({available:true,deletedAt:null,deliveryEnabled:{$ne:false},...(exceptId?{id:{$ne:exceptId}}:{})},{projection:{_id:0,id:1,name:1,latitude:1,longitude:1,available:1}}).toArray();}
+ return (await list('branches')).filter(b=>b.available&&!b.deletedAt&&b.deliveryEnabled!==false&&b.id!==exceptId);
 }
 
 // Use the existing pooled MongoDB client for atomic multi-document checkout.
 export async function startV2Session(){if(mode!=='mongodb_v2')throw Error('MongoDB V2 required');await mongoCollection();return client.startSession()}
+
+// Delivery availability: atomic field-only updates, preserving other branch settings.
+export async function setBranchDelivery(id,enabled){
+ if(mode==='mongodb_v2'){const db=await mongoCollection();return db.collection('branches').findOneAndUpdate({id,deletedAt:null},{$set:{deliveryEnabled:enabled}},{returnDocument:'after',projection:{_id:0}});}
+ return mutate('branches',rows=>{const b=rows.find(x=>x.id===id&&!x.deletedAt);if(!b)return null;b.deliveryEnabled=enabled;return structuredClone(b)});
+}
+export async function setAllBranchDelivery(enabled){
+ if(mode==='mongodb_v2'){const db=await mongoCollection();return (await db.collection('branches').updateMany({deletedAt:null},{$set:{deliveryEnabled:enabled}})).matchedCount;}
+ return mutate('branches',rows=>{let count=0;for(const b of rows)if(!b.deletedAt){b.deliveryEnabled=enabled;count++}return count});
+}
