@@ -1,3 +1,4 @@
+import {adminPage,adminSummary,reportRows} from './repositories/adminReports.js';
 import {adminPushConfig,registerAdminPush,unregisterAdminPush} from './services/adminPush.js';
 import {storageMode} from './repositories/jsonStore.js';
 import customerAccounts,{resolveCustomerFromBearer} from './customerAccounts.js';
@@ -8,7 +9,7 @@ import rateLimit from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import {z} from 'zod';
-import {list,mutate,createBranchAndEmployee,getOrderPage,findRecord,getDeliverySettings,saveDeliverySettings,getPromotionsForBranch,getDeliveryPromotionsAdmin,createDeliveryPromotion,patchDeliveryPromotion,deleteDeliveryPromotion,getActiveDeliveryBranches,v2db,setBranchDelivery,setAllBranchDelivery} from './repositories/jsonStore.js';
+import {list,mutate,createBranchAndEmployee,getOrderPage,getTabletOrderPage,findRecord,getDeliverySettings,saveDeliverySettings,getPromotionsForBranch,getDeliveryPromotionsAdmin,createDeliveryPromotion,patchDeliveryPromotion,deleteDeliveryPromotion,getActiveDeliveryBranches,v2db,setBranchDelivery,setAllBranchDelivery} from './repositories/jsonStore.js';
 import {auth,access,manager,tokenFor} from './middleware/auth.js';
 import {createOrder,changeStatus,OrderError} from './services/orders.js';
 import {registerOrderPush,unregisterOrderPush} from './services/orderPush.js';
@@ -25,11 +26,7 @@ const orderSchema=z.object({branchId:text,orderType:z.enum(['delivery','pickup']
 const settingsSchema=z.object({available:z.boolean().optional(),hours:z.object({open:z.string().regex(/^\d\d:\d\d$/),close:z.string().regex(/^\d\d:\d\d$/)}).optional(),phone:z.string().max(40).optional()});
 async function validateProductGroups(ids,branchId){if(new Set(ids).size!==ids.length)fail(400,'Duplicate customization group');const groups=await list('customization-groups');for(const id of ids){if(!groups.some(g=>g.id===id&&(g.global===true||g.branchId===branchId)))fail(400,'Invalid customization group for branch');}}
 export function createApp(io){
- const app=express();
-  app.set('trust proxy', 'loopback');
-
- app.disable('x-powered-by');app.use(helmet());
- app.set('trust proxy', 'loopback');
+ const app=express();app.disable('x-powered-by');app.use(helmet());
  app.use(cors());
  // Parse JSON request bodies for login, checkout and management routes.
  app.use(express.json({ limit: '100kb' }));
@@ -50,6 +47,14 @@ export function createApp(io){
  app.get('/api/v1/restaurants/:id/categories',wrap(async(req,res)=>{const products=(await list('products')).filter(p=>p.branchId===req.params.id&&!p.archived);const ids=new Set(products.map(p=>p.categoryId));res.json({data:(await list('categories')).filter(c=>ids.has(c.id))});}));
  app.get('/api/v1/restaurants/:id/customizations',wrap(async(req,res)=>res.json({data:(await list('customization-groups')).filter(g=>g.branchId===req.params.id||!g.branchId)})));
  const onlySuper=(req,res,next)=>req.user?.role==='super_admin'?next():res.status(403).json({error:{code:'FORBIDDEN',message:'Super Admin required'}});
+ const announcementSchema=z.object({title:z.string().trim().min(1).max(120),message:z.string().trim().min(1).max(1500),kind:z.enum(['offer','news']).default('news')});
+ const announcements=async()=>{if(storageMode()!=='mongodb-v2')fail(503,'Announcements require MongoDB v2');return (await v2db()).collection('announcements');};
+ const announcementPage=z.object({offset:z.coerce.number().int().min(0).max(10000).default(0)});
+ app.get('/api/v1/announcements',wrap(async(req,res)=>{const {offset}=announcementPage.parse(req.query);const c=await announcements();const rows=await c.find({active:true},{projection:{_id:0,id:1,title:1,message:1,kind:1,createdAt:1}}).sort({createdAt:-1,id:-1}).skip(offset).limit(21).toArray();res.set('Cache-Control','no-store');res.json({data:rows.slice(0,20),hasMore:rows.length>20});}));
+ app.get('/api/v1/management/announcements',auth,onlySuper,wrap(async(req,res)=>{const {offset}=announcementPage.parse(req.query);const rows=await (await announcements()).find({},{projection:{_id:0}}).sort({createdAt:-1,id:-1}).skip(offset).limit(21).toArray();res.json({data:rows.slice(0,20),pagination:{hasMore:rows.length>20}});}));
+ app.post('/api/v1/management/announcements',auth,onlySuper,wrap(async(req,res)=>{const data={...announcementSchema.parse(req.body),id:crypto.randomUUID(),active:true,createdAt:new Date().toISOString()};await (await announcements()).insertOne({...data});res.status(201).json({data});}));
+ app.patch('/api/v1/management/announcements/:id',auth,onlySuper,wrap(async(req,res)=>{const {active}=z.object({active:z.boolean()}).parse(req.body);const r=await (await announcements()).updateOne({id:req.params.id},{$set:{active}});if(!r.matchedCount)fail(404,'Announcement not found');res.json({data:{active}});}));
+ app.delete('/api/v1/management/announcements/:id',auth,onlySuper,wrap(async(req,res)=>{const r=await (await announcements()).deleteOne({id:req.params.id});if(!r.deletedCount)fail(404,'Announcement not found');res.json({data:{deleted:true}});}));
  // Delivery configuration is managed exclusively by the Super Admin.
  const deliveryBandsSchema=z.array(z.object({upToKm:z.number().int().min(1).max(15),fee:z.number().finite().min(0).max(1000)})).length(15).refine(a=>a.every((x,i)=>x.upToKm===i+1));
  const promotionSchema=z.object({name:z.string().trim().min(1).max(120),type:z.enum(['free_delivery','fixed_discount']),amount:z.number().finite().min(0).max(1000).default(0),startAt:z.string().datetime({offset:true}),endAt:z.string().datetime({offset:true}),branchIds:z.array(z.string()).default([]),enabled:z.boolean().default(true)}).refine(p=>Date.parse(p.endAt)>Date.parse(p.startAt),{message:'End must follow start'});
@@ -168,9 +173,14 @@ export function createApp(io){
    res.json({data:await unregisterOrderPush(req.user,body)});
  }));
 
- app.get('/api/v1/management/orders',auth,onlySuper,wrap(async(req,res)=>{res.json(await getOrderPage(null,{status:req.query.status,recent:req.query.recent==='1',limit:Math.min(100,Math.max(1,Number(req.query.limit)||30)),offset:Math.max(0,Number(req.query.offset)||0)}));}));
+ // Separate admin reporting API; existing order-management clients are unchanged.
+ const reportIds=async req=>{const branches=(await list('branches')).filter(b=>!b.deletedAt&&(req.user.role==='super_admin'||req.user.branchIds.includes(b.id)));req.query.searchBranchIds=req.query.search?branches.filter(b=>String(b.name||'').toLowerCase().includes(String(req.query.search).toLowerCase())).map(b=>b.id):[];const allowed=branches.map(b=>b.id);if(req.query.branch&&req.query.branch!=='all'){if(!allowed.includes(req.query.branch))fail(403,'Branch access denied');return [req.query.branch];}return allowed;};
+ app.get('/api/v1/management/admin-orders',auth,wrap(async(req,res)=>res.json(await adminPage(await reportIds(req),req.query))));
+ app.get('/api/v1/management/admin-summary',auth,wrap(async(req,res)=>res.json({data:await adminSummary(await reportIds(req),req.query)})));
+ app.get('/api/v1/management/admin-export',auth,wrap(async(req,res)=>{const rows=await reportRows(await reportIds(req),req.query);const cell=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';res.set({'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="deltakebab-orders.csv"'});res.write('\ufefforderNumber,id,orderType,branchId,status,createdAt,total,paymentMethod,customer\r\n');try{for await(const o of rows){if(res.destroyed)break;const line=[o.orderNumber||o.id,o.id,o.orderType||'delivery',o.branchId,o.status,o.createdAt,o.total,o.paymentMethod,o.customer?.name].map(cell).join(',')+'\r\n';if(!res.write(line))await new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve()};res.once('drain',done);res.once('close',done);if(res.destroyed)done();});}res.end();}finally{await rows.close?.();}}));
+ app.get('/api/v1/management/orders',auth,onlySuper,wrap(async(req,res)=>{if(req.query.tablet==='1')return res.json(await getTabletOrderPage(null,req.query));res.json(await getOrderPage(null,{status:req.query.status,recent:req.query.recent==='1',limit:Math.min(100,Math.max(1,Number(req.query.limit)||30)),offset:Math.max(0,Number(req.query.offset)||0)}));}));
  const branch='/api/v1/management/branches/:branchId';app.use(branch,auth,access);
- app.get(branch+'/orders',wrap(async(req,res)=>{res.json(await getOrderPage(req.params.branchId,{status:req.query.status,recent:req.query.recent==='1',limit:Math.min(100,Math.max(1,Number(req.query.limit)||20)),offset:Math.max(0,Number(req.query.offset)||0)}));}));
+ app.get(branch+'/orders',wrap(async(req,res)=>{if(req.query.tablet==='1')return res.json(await getTabletOrderPage(req.params.branchId,req.query));res.json(await getOrderPage(req.params.branchId,{status:req.query.status,recent:req.query.recent==='1',limit:Math.min(100,Math.max(1,Number(req.query.limit)||20)),offset:Math.max(0,Number(req.query.offset)||0)}));}));
  // Super Admin only: permanent removal. Target one indexed record, never scan all orders.
  app.delete(branch+'/orders/:orderId/permanent',onlySuper,wrap(async(req,res)=>{
    const {branchId,orderId}=req.params;

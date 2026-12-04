@@ -32,7 +32,7 @@ async function mongoCollection() {
 }
 
 export async function initStorage() {
-  if (mode === 'mongodb_v2') { const db=await mongoCollection(); for(const name of allowed) await db.collection(name).createIndex({id:1},{unique:true}); await db.collection('delivery-promotions').createIndex({enabled:1,startAt:1,endAt:1}); await db.collection('delivery-promotions').createIndex({enabled:1,branchIds:1,endAt:1}); await db.collection('branches').createIndex({available:1,deletedAt:1}); await db.collection('orders').createIndex({orderNumber:1},{unique:true,partialFilterExpression:{orderNumber:{$type:'string'}}}); await db.collection('orders').createIndex({status:1,createdAt:-1,id:-1}); await db.collection('orders').createIndex({createdAt:-1,id:-1}); await db.collection('orders').createIndex({branchId:1,status:1,createdAt:-1}); await db.collection('orders').createIndex({branchId:1,createdAt:-1}); await db.collection('orders').createIndex({branchId:1,idempotencyKey:1},{unique:true,partialFilterExpression:{idempotencyKey:{$type:'string'}}}); return; }
+  if (mode === 'mongodb_v2') { const db=await mongoCollection(); for(const name of allowed) await db.collection(name).createIndex({id:1},{unique:true}); await db.collection('announcements').createIndex({id:1},{unique:true}); await db.collection('announcements').createIndex({active:1,createdAt:-1,id:-1}); await db.collection('announcements').createIndex({createdAt:-1,id:-1}); await db.collection('delivery-promotions').createIndex({enabled:1,startAt:1,endAt:1}); await db.collection('delivery-promotions').createIndex({enabled:1,branchIds:1,endAt:1}); await db.collection('branches').createIndex({available:1,deletedAt:1}); await db.collection('orders').createIndex({orderNumber:1},{unique:true,partialFilterExpression:{orderNumber:{$type:'string'}}}); await db.collection('orders').createIndex({status:1,createdAt:-1,id:-1}); await db.collection('orders').createIndex({createdAt:-1,id:-1}); await db.collection('orders').createIndex({branchId:1,status:1,createdAt:-1}); await db.collection('orders').createIndex({branchId:1,createdAt:-1}); await db.collection('orders').createIndex({branchId:1,idempotencyKey:1},{unique:true,partialFilterExpression:{idempotencyKey:{$type:'string'}}}); return; }
   if (mode !== 'mongodb') return;
   const collection = await mongoCollection();
   for (const name of allowed) {
@@ -160,6 +160,38 @@ export async function getOrderPage(branchId,{status,limit=20,offset=0,recent=fal
  if(mode!=='mongodb_v2'){let rows=(await list('orders')).filter(o=>(branchId===null||o.branchId===branchId)&&(!status||o.status===status)&&(!cutoff||unfinishedStatuses.includes(o.status)||o.createdAt>=cutoff)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));return {data:rows.slice(offset,offset+limit),pagination:{total:rows.length,limit,offset}};}
  const db=await mongoCollection();const col=db.collection('orders');
  const [data,total]=await Promise.all([col.find(filter,{projection:{_id:0}}).sort({createdAt:-1,id:-1}).skip(Math.min(100000,Math.max(0,offset))).limit(Math.min(100,Math.max(1,limit))).toArray(),col.countDocuments(filter)]);return {data,pagination:{total,limit,offset}};
+}
+// Opt-in tablet list only. Legacy alarm polling and reporting routes remain unchanged.
+export async function getTabletOrderPage(branchId,{status='new',limit=25,offset=0,newOffset=0}={}){
+ const statuses=['new','preparing','delivering','delivered','cancelled'];
+ if(!statuses.includes(status))throw Object.assign(Error('Invalid status'),{status:400});
+ const now=new Date();
+ const from=warsawYesterdayStart(now);
+ // Derive tomorrow from the local calendar, not elapsed hours (DST safe).
+ const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit'});
+ const d=Object.fromEntries(fmt.formatToParts(now).map(p=>[p.type,p.value]));
+ const upper=warsawYesterdayStart(new Date(Date.UTC(+d.year,+d.month-1,+d.day+2,12)));
+ const scope=branchId===null?{}:{branchId};
+ const range={...scope,createdAt:{$gte:from,$lt:upper}};
+ const counts=Object.fromEntries(statuses.map(k=>[k,0]));
+ limit=Math.min(25,Math.max(1,Math.floor(Number(limit)||25)));offset=Math.min(100000,Math.max(0,Math.floor(Number(offset)||0)));newOffset=Math.min(100000,Math.max(0,Math.floor(Number(newOffset)||0)));
+ const pending={...scope,status:'new'};
+ let data, pendingTotal, pendingIds;
+ if(mode==='mongodb_v2'){
+  const col=(await mongoCollection()).collection('orders');
+  const [rows,groups,n,ids]=await Promise.all([
+   col.find({...range,status},{projection:{_id:0}}).sort({createdAt:-1,id:-1}).skip(offset).limit(limit).toArray(),
+   col.aggregate([{$match:range},{$group:{_id:'$status',count:{$sum:1}}}]).toArray(),
+   col.countDocuments(pending),
+   col.find(pending,{projection:{_id:0,id:1}}).sort({createdAt:-1,id:-1}).skip(newOffset).limit(30).toArray()
+  ]);
+  data=rows;for(const g of groups)if(statuses.includes(g._id))counts[g._id]=g.count;pendingTotal=n;pendingIds=ids.map(o=>o.id);
+ }else{
+  const rows=(await list('orders')).filter(o=>branchId===null||o.branchId===branchId).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));
+  const recent=rows.filter(o=>o.createdAt>=from&&o.createdAt<upper);for(const o of recent)if(statuses.includes(o.status))counts[o.status]++;
+  data=recent.filter(o=>o.status===status).slice(offset,offset+limit);const pendingRows=rows.filter(o=>o.status==='new');pendingTotal=pendingRows.length;pendingIds=pendingRows.slice(newOffset,newOffset+30).map(o=>o.id);
+ }
+ return {data,counts,pendingTotal,pendingIds,pagination:{total:counts[status],limit,offset},window:{from,to:upper,timeZone:'Europe/Warsaw'}};
 }
 export async function v2db(){if(mode!=='mongodb_v2')throw Error('Set STORAGE_DRIVER=mongodb_v2');return mongoCollection();}
 
