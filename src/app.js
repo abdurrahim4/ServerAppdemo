@@ -1,3 +1,4 @@
+import {customerPushConfig,registerCustomerPush,unregisterCustomerPush,drainCustomerPush} from './services/customerPush.js';
 import {adminPage,adminSummary,reportRows} from './repositories/adminReports.js';
 import {adminPushConfig,registerAdminPush,unregisterAdminPush} from './services/adminPush.js';
 import {storageMode} from './repositories/jsonStore.js';
@@ -22,14 +23,15 @@ const productSchema=z.object({name:z.record(z.string()).refine(o=>!!o.pl||!!o.en
 const groupSchema=z.object({name:text,min:z.number().int().min(0).max(30),max:z.number().int().min(1).max(30),options:z.array(z.object({id:z.string().min(1).max(100),name:text,price:z.number().finite().min(0).max(100000),available:z.boolean().default(true)})).min(1).max(60)}).refine(x=>x.min<=x.max&&x.max<=x.options.length,{message:'Invalid selection limits'});
 const vatRate=z.number().finite().min(0).max(100);
 const categorySchema=z.object({id:z.string().trim().min(1).max(70).regex(/^[a-z0-9_-]+$/),name:z.object({pl:text,en:z.string().max(250).optional()}),vatRate:vatRate.default(0),sortOrder:z.number().int().default(0)});
-const orderSchema=z.object({branchId:text,orderType:z.enum(['delivery','pickup']).default('delivery'),customer:z.object({name:text,phone:text,address:z.string().max(500).default(''),email:z.string().trim().email().max(254).optional(),username:z.string().trim().max(100).optional(),mailingAddress:z.string().trim().max(500).optional()}),deliveryInstructions:z.string().trim().max(1000).optional(),items:z.array(z.object({productId:text,size:z.enum(['small','medium','large']).optional(),quantity:z.number().int().min(1).max(30),selections:z.record(z.array(z.string())).optional(),instructions:z.string().max(500).optional()})).min(1).max(40),paymentMethod:z.enum(['cash_on_delivery','card_on_delivery']),idempotencyKey:z.string().min(8).max(120).optional(),redeemReward:z.boolean().optional(),redeemRewardCount:z.number().int().min(1).max(100).optional(),deliveryQuoteToken:z.string().min(12).optional()});
+const orderSchema=z.object({scheduledAt:z.string().datetime().optional(),branchId:text,orderType:z.enum(['delivery','pickup']).default('delivery'),customer:z.object({name:text,phone:text,address:z.string().max(500).default(''),email:z.string().trim().email().max(254).optional(),username:z.string().trim().max(100).optional(),mailingAddress:z.string().trim().max(500).optional()}),deliveryInstructions:z.string().trim().max(1000).optional(),items:z.array(z.object({productId:text,size:z.enum(['small','medium','large']).optional(),quantity:z.number().int().min(1).max(30),selections:z.record(z.array(z.string())).optional(),instructions:z.string().max(500).optional()})).min(1).max(40),paymentMethod:z.enum(['cash_on_delivery','card_on_delivery']),idempotencyKey:z.string().min(8).max(120).optional(),redeemReward:z.boolean().optional(),redeemRewardCount:z.number().int().min(1).max(100).optional(),deliveryQuoteToken:z.string().min(12).optional()});
 const settingsSchema=z.object({available:z.boolean().optional(),hours:z.object({open:z.string().regex(/^\d\d:\d\d$/),close:z.string().regex(/^\d\d:\d\d$/)}).optional(),phone:z.string().max(40).optional()});
 async function validateProductGroups(ids,branchId){if(new Set(ids).size!==ids.length)fail(400,'Duplicate customization group');const groups=await list('customization-groups');for(const id of ids){if(!groups.some(g=>g.id===id&&(g.global===true||g.branchId===branchId)))fail(400,'Invalid customization group for branch');}}
 export function createApp(io){
  const app=express();
-   app.set('trust proxy', 'loopback');
+    app.set('trust proxy', 'loopback');
 
-   
+
+
  app.disable('x-powered-by');app.use(helmet());
  app.use(cors());
  // Parse JSON request bodies for login, checkout and management routes.
@@ -51,12 +53,16 @@ export function createApp(io){
  app.get('/api/v1/restaurants/:id/categories',wrap(async(req,res)=>{const products=(await list('products')).filter(p=>p.branchId===req.params.id&&!p.archived);const ids=new Set(products.map(p=>p.categoryId));res.json({data:(await list('categories')).filter(c=>ids.has(c.id))});}));
  app.get('/api/v1/restaurants/:id/customizations',wrap(async(req,res)=>res.json({data:(await list('customization-groups')).filter(g=>g.branchId===req.params.id||!g.branchId)})));
  const onlySuper=(req,res,next)=>req.user?.role==='super_admin'?next():res.status(403).json({error:{code:'FORBIDDEN',message:'Super Admin required'}});
+ const pushLimit=rateLimit({windowMs:60000,limit:20,standardHeaders:'draft-7',legacyHeaders:false});
+ app.get('/api/v1/customer-push',(_req,res)=>{res.set('Cache-Control','no-store');res.json({data:customerPushConfig()});});
+ app.post('/api/v1/customer-push',pushLimit,wrap(async(req,res)=>res.json({data:await registerCustomerPush(req.body)})));
+ app.delete('/api/v1/customer-push',pushLimit,wrap(async(req,res)=>res.json({data:await unregisterCustomerPush(req.body)})));
  const announcementSchema=z.object({title:z.string().trim().min(1).max(120),message:z.string().trim().min(1).max(1500),kind:z.enum(['offer','news']).default('news')});
  const announcements=async()=>{if(storageMode()!=='mongodb-v2')fail(503,'Announcements require MongoDB v2');return (await v2db()).collection('announcements');};
  const announcementPage=z.object({offset:z.coerce.number().int().min(0).max(10000).default(0)});
  app.get('/api/v1/announcements',wrap(async(req,res)=>{const {offset}=announcementPage.parse(req.query);const c=await announcements();const rows=await c.find({active:true},{projection:{_id:0,id:1,title:1,message:1,kind:1,createdAt:1}}).sort({createdAt:-1,id:-1}).skip(offset).limit(21).toArray();res.set('Cache-Control','no-store');res.json({data:rows.slice(0,20),hasMore:rows.length>20});}));
- app.get('/api/v1/management/announcements',auth,onlySuper,wrap(async(req,res)=>{const {offset}=announcementPage.parse(req.query);const rows=await (await announcements()).find({},{projection:{_id:0}}).sort({createdAt:-1,id:-1}).skip(offset).limit(21).toArray();res.json({data:rows.slice(0,20),pagination:{hasMore:rows.length>20}});}));
- app.post('/api/v1/management/announcements',auth,onlySuper,wrap(async(req,res)=>{const data={...announcementSchema.parse(req.body),id:crypto.randomUUID(),active:true,createdAt:new Date().toISOString()};await (await announcements()).insertOne({...data});res.status(201).json({data});}));
+ app.get('/api/v1/management/announcements',auth,onlySuper,wrap(async(req,res)=>{const {offset}=announcementPage.parse(req.query);const rows=await (await announcements()).find({},{projection:{_id:0,customerPush:0}}).sort({createdAt:-1,id:-1}).skip(offset).limit(21).toArray();res.json({data:rows.slice(0,20),pagination:{hasMore:rows.length>20}});}));
+ app.post('/api/v1/management/announcements',auth,onlySuper,wrap(async(req,res)=>{const data={...announcementSchema.parse(req.body),id:crypto.randomUUID(),active:true,createdAt:new Date().toISOString()};await (await announcements()).insertOne({...data,customerPush:{state:customerPushConfig().enabled?'pending':'disabled',leaseUntil:new Date(0)}});res.status(201).json({data});void drainCustomerPush();}));
  app.patch('/api/v1/management/announcements/:id',auth,onlySuper,wrap(async(req,res)=>{const {active}=z.object({active:z.boolean()}).parse(req.body);const r=await (await announcements()).updateOne({id:req.params.id},{$set:{active}});if(!r.matchedCount)fail(404,'Announcement not found');res.json({data:{active}});}));
  app.delete('/api/v1/management/announcements/:id',auth,onlySuper,wrap(async(req,res)=>{const r=await (await announcements()).deleteOne({id:req.params.id});if(!r.deletedCount)fail(404,'Announcement not found');res.json({data:{deleted:true}});}));
  // Delivery configuration is managed exclusively by the Super Admin.
@@ -88,7 +94,7 @@ export function createApp(io){
   const delivery=verifyDeliveryQuote(body.deliveryQuoteToken,body.branchId);
   body.customer.address=delivery.formattedAddress;body.delivery=delivery;
  }body.customerId=await resolveCustomerFromBearer(req);if(body.redeemReward&&!body.customerId)fail(401,'Sign in to redeem rewards');const {order,created}=await createOrder(body,io);res.status(created?201:200).json({data:{...order,trackingToken:trackingToken(order.id),accessToken:undefined},created});}));
- app.get('/api/v1/orders/:id/track',rateLimit({windowMs:60000,limit:30}),wrap(async(req,res)=>{if(!verifyTrackingToken(req.params.id,req.get('X-Order-Token')))fail(403,'Invalid tracking token');const order=await findRecord('orders',{id:req.params.id});if(!order)fail(404,'Order not found');res.json({data:{id:order.id,orderNumber:order.orderNumber||null,orderType:order.orderType||'delivery',branchId:order.branchId,status:order.status,createdAt:order.createdAt,updatedAt:order.updatedAt,total:order.total,estimatedDeliveryAt:order.estimatedDeliveryAt||null,estimatedMinutes:order.estimatedMinutes??null,preparationStartedAt:order.preparationStartedAt||null}});}));
+ app.get('/api/v1/orders/:id/track',rateLimit({windowMs:60000,limit:30}),wrap(async(req,res)=>{if(!verifyTrackingToken(req.params.id,req.get('X-Order-Token')))fail(403,'Invalid tracking token');const order=await findRecord('orders',{id:req.params.id});if(!order)fail(404,'Order not found');res.json({data:{id:order.id,orderNumber:order.orderNumber||null,orderType:order.orderType||'delivery',scheduledAt:order.scheduledAt||null,branchId:order.branchId,status:order.status,createdAt:order.createdAt,updatedAt:order.updatedAt,total:order.total,estimatedDeliveryAt:order.estimatedDeliveryAt||null,estimatedMinutes:order.estimatedMinutes??null,preparationStartedAt:order.preparationStartedAt||null}});}));
  // Guest order lookup requires a secret generated at checkout. Existing orders are intentionally inaccessible to unauthenticated callers.
  app.get('/api/v1/orders/:id',auth,wrap(async(req,res)=>{const o=await findRecord('orders',{id:req.params.id});if(!o)fail(404,'Order not found');if(req.user.role!=='super_admin'&&!req.user.branchIds.includes(o.branchId))fail(403,'Access denied');res.json({data:o});}));
 

@@ -1,3 +1,4 @@
+import {validSlot,minimumMet,requiredMin} from './orderRules.mjs';
 import {sendAdminPush} from './adminPush.js';
 import {awardLoyaltyForDeliveredOrder} from '../customerAccounts.js';
 import crypto from 'node:crypto';
@@ -17,6 +18,7 @@ export async function priceOrder(body) {
  const branch=await findRecord('branches',{id:body.branchId});
  if(!branch||branch.deletedAt||!branch.available) throw new OrderError('Branch unavailable');
  if(body.orderType!=='pickup'&&branch.deliveryEnabled===false)throw new OrderError('Delivery temporarily unavailable; pickup is available',409);
+ if(body.scheduledAt&&!validSlot(branch,body.scheduledAt,Date.now(),body.orderType))throw new OrderError('Invalid or unavailable scheduled order time');
  const products=storageMode()==='mongodb-v2'?[]:await list('products'), groups=storageMode()==='mongodb-v2'?[]:await list('customization-groups');
  const db=storageMode()==='mongodb-v2'?await v2db():null;
  if(!Array.isArray(body.items)||!body.items.length||body.items.length>40) throw new OrderError('Invalid cart');
@@ -36,7 +38,7 @@ export async function priceOrder(body) {
   for(const id of product.customizationGroupIds){
    const group=groupList.find(g=>g.id===id);if(!group) throw new OrderError('Invalid product configuration',500);
    const ids=selections[id]||[];
-   if(!Array.isArray(ids)||ids.length<group.min||ids.length>group.max||new Set(ids).size!==ids.length) throw new OrderError(`Invalid ${group.name} selections`);
+   if(!Array.isArray(ids)||ids.length<requiredMin(group)||ids.length>group.max||new Set(ids).size!==ids.length) throw new OrderError(`Invalid ${group.name} selections`);
    for(const optionId of ids){const option=group.options.find(o=>o.id===optionId&&o.available);if(!option) throw new OrderError('Unavailable customization');const optionPrice=money(Number(option.price)+(String(group.id).toLowerCase()==='extras'?extraSizeSurcharge(groupList,selections,product.selectedSize):0));extras+=optionPrice;const optionVat=money(optionPrice*(Number(group.vatRate)||0)/100);extrasVat+=optionVat;chosen.push({groupId:id,groupName:group.name,optionId,name:option.name,price:optionPrice,vatRate:Number(group.vatRate)||0,vatAmount:optionVat});}
   }
   const category=categories.find(c=>c.id===product.categoryId);
@@ -50,10 +52,11 @@ export async function priceOrder(body) {
 }
 export async function createOrder(body,io){
  const {items,subtotal,vatTotal,total}=await priceOrder(body);
+ if(!minimumMet(body.orderType,total))throw new OrderError('Minimum delivery order: 30 PLN');
  const now=new Date().toISOString();
  const deliveryFee=body.orderType==='pickup'?0:Number(body.delivery?.deliveryFee||0);
  const finalTotal=money(total+deliveryFee);
- const order={id:`DKB-${crypto.randomUUID()}`,orderType:body.orderType==='pickup'?'pickup':'delivery',branchId:body.branchId,customer:{name:body.customer.name.trim(),phone:body.customer.phone.trim(),address:String(body.customer.address||'').trim(),...(body.customer.email?{email:body.customer.email}:{}),...(body.customer.username?{username:body.customer.username}:{}),...(body.customer.mailingAddress?{mailingAddress:body.customer.mailingAddress}:{})},...(body.deliveryInstructions?{deliveryInstructions:body.deliveryInstructions}:{}),items,subtotal,vatTotal,deliveryFee,deliveryDistanceKm:body.orderType==='pickup'?null:(body.delivery?.distanceKm||null),deliveryPromotion:body.delivery?.promotion||null,total:finalTotal,currency:'PLN',customerId:body.customerId||null,paymentMethod:body.paymentMethod,status:'new',createdAt:now,updatedAt:now,history:[{status:'new',at:now}],cancellationReason:null};
+ const order={...(body.scheduledAt?{scheduledAt:body.scheduledAt}:{}),id:`DKB-${crypto.randomUUID()}`,orderType:body.orderType==='pickup'?'pickup':'delivery',branchId:body.branchId,customer:{name:body.customer.name.trim(),phone:body.customer.phone.trim(),address:String(body.customer.address||'').trim(),...(body.customer.email?{email:body.customer.email}:{}),...(body.customer.username?{username:body.customer.username}:{}),...(body.customer.mailingAddress?{mailingAddress:body.customer.mailingAddress}:{})},...(body.deliveryInstructions?{deliveryInstructions:body.deliveryInstructions}:{}),items,subtotal,vatTotal,deliveryFee,deliveryDistanceKm:body.orderType==='pickup'?null:(body.delivery?.distanceKm||null),deliveryPromotion:body.delivery?.promotion||null,total:finalTotal,currency:'PLN',customerId:body.customerId||null,paymentMethod:body.paymentMethod,status:'new',createdAt:now,updatedAt:now,history:[{status:'new',at:now}],cancellationReason:null};
  const record=storageMode()==='mongodb-v2' ? await (async()=>{
   // Reward and order are committed atomically. A failed order cannot consume a reward.
   if(body.redeemReward && body.customerId){

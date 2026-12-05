@@ -32,7 +32,7 @@ async function mongoCollection() {
 }
 
 export async function initStorage() {
-  if (mode === 'mongodb_v2') { const db=await mongoCollection(); for(const name of allowed) await db.collection(name).createIndex({id:1},{unique:true}); await db.collection('announcements').createIndex({id:1},{unique:true}); await db.collection('announcements').createIndex({active:1,createdAt:-1,id:-1}); await db.collection('announcements').createIndex({createdAt:-1,id:-1}); await db.collection('delivery-promotions').createIndex({enabled:1,startAt:1,endAt:1}); await db.collection('delivery-promotions').createIndex({enabled:1,branchIds:1,endAt:1}); await db.collection('branches').createIndex({available:1,deletedAt:1}); await db.collection('orders').createIndex({orderNumber:1},{unique:true,partialFilterExpression:{orderNumber:{$type:'string'}}}); await db.collection('orders').createIndex({status:1,createdAt:-1,id:-1}); await db.collection('orders').createIndex({createdAt:-1,id:-1}); await db.collection('orders').createIndex({branchId:1,status:1,createdAt:-1}); await db.collection('orders').createIndex({branchId:1,createdAt:-1}); await db.collection('orders').createIndex({branchId:1,idempotencyKey:1},{unique:true,partialFilterExpression:{idempotencyKey:{$type:'string'}}}); return; }
+  if (mode === 'mongodb_v2') { const db=await mongoCollection(); for(const name of allowed) await db.collection(name).createIndex({id:1},{unique:true}); await db.collection('announcements').createIndex({id:1},{unique:true}); await db.collection('announcements').createIndex({active:1,createdAt:-1,id:-1}); await db.collection('announcements').createIndex({createdAt:-1,id:-1}); await db.collection('delivery-promotions').createIndex({enabled:1,startAt:1,endAt:1}); await db.collection('delivery-promotions').createIndex({enabled:1,branchIds:1,endAt:1}); await db.collection('branches').createIndex({available:1,deletedAt:1}); await db.collection('orders').createIndex({orderNumber:1},{unique:true,partialFilterExpression:{orderNumber:{$type:'string'}}}); await db.collection('orders').createIndex({status:1,scheduledAt:1}); await db.collection('orders').createIndex({branchId:1,status:1,scheduledAt:1}); await db.collection('orders').createIndex({status:1,createdAt:-1,id:-1}); await db.collection('orders').createIndex({createdAt:-1,id:-1}); await db.collection('orders').createIndex({branchId:1,status:1,createdAt:-1}); await db.collection('orders').createIndex({branchId:1,createdAt:-1}); await db.collection('orders').createIndex({branchId:1,idempotencyKey:1},{unique:true,partialFilterExpression:{idempotencyKey:{$type:'string'}}}); return; }
   if (mode !== 'mongodb') return;
   const collection = await mongoCollection();
   for (const name of allowed) {
@@ -172,7 +172,7 @@ export async function getTabletOrderPage(branchId,{status='new',limit=25,offset=
  const d=Object.fromEntries(fmt.formatToParts(now).map(p=>[p.type,p.value]));
  const upper=warsawYesterdayStart(new Date(Date.UTC(+d.year,+d.month-1,+d.day+2,12)));
  const scope=branchId===null?{}:{branchId};
- const range={...scope,createdAt:{$gte:from,$lt:upper}};
+ const range={...scope,$or:[{createdAt:{$gte:from,$lt:upper}},{scheduledAt:{$type:'string'},status:{$in:['new','preparing','delivering']}}]};
  const counts=Object.fromEntries(statuses.map(k=>[k,0]));
  limit=Math.min(25,Math.max(1,Math.floor(Number(limit)||25)));offset=Math.min(100000,Math.max(0,Math.floor(Number(offset)||0)));newOffset=Math.min(100000,Math.max(0,Math.floor(Number(newOffset)||0)));
  const pending={...scope,status:'new'};
@@ -188,7 +188,7 @@ export async function getTabletOrderPage(branchId,{status='new',limit=25,offset=
   data=rows;for(const g of groups)if(statuses.includes(g._id))counts[g._id]=g.count;pendingTotal=n;pendingIds=ids.map(o=>o.id);
  }else{
   const rows=(await list('orders')).filter(o=>branchId===null||o.branchId===branchId).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));
-  const recent=rows.filter(o=>o.createdAt>=from&&o.createdAt<upper);for(const o of recent)if(statuses.includes(o.status))counts[o.status]++;
+  const recent=rows.filter(o=>(o.createdAt>=from&&o.createdAt<upper)||(o.scheduledAt&&['new','preparing','delivering'].includes(o.status)));for(const o of recent)if(statuses.includes(o.status))counts[o.status]++;
   data=recent.filter(o=>o.status===status).slice(offset,offset+limit);const pendingRows=rows.filter(o=>o.status==='new');pendingTotal=pendingRows.length;pendingIds=pendingRows.slice(newOffset,newOffset+30).map(o=>o.id);
  }
  return {data,counts,pendingTotal,pendingIds,pagination:{total:counts[status],limit,offset},window:{from,to:upper,timeZone:'Europe/Warsaw'}};
