@@ -31,7 +31,6 @@ export function createApp(io){
  const app=express();
     app.set('trust proxy', 'loopback');
 
-    // addd n
  app.disable('x-powered-by');app.use(helmet());
  app.use(cors());
  // Parse JSON request bodies for login, checkout and management routes.
@@ -94,7 +93,7 @@ export function createApp(io){
   const delivery=verifyDeliveryQuote(body.deliveryQuoteToken,body.branchId);
   body.customer.address=delivery.formattedAddress;body.delivery=delivery;
  }body.customerId=await resolveCustomerFromBearer(req);if(body.redeemReward&&!body.customerId)fail(401,'Sign in to redeem rewards');const {order,created}=await createOrder(body,io);res.status(created?201:200).json({data:{...order,trackingToken:trackingToken(order.id),accessToken:undefined},created});}));
- app.get('/api/v1/orders/:id/track',rateLimit({windowMs:60000,limit:30}),wrap(async(req,res)=>{if(!verifyTrackingToken(req.params.id,req.get('X-Order-Token')))fail(403,'Invalid tracking token');const order=await findRecord('orders',{id:req.params.id});if(!order)fail(404,'Order not found');res.json({data:{id:order.id,orderNumber:order.orderNumber||null,orderType:order.orderType||'delivery',scheduledAt:order.scheduledAt||null,branchId:order.branchId,status:order.status,createdAt:order.createdAt,updatedAt:order.updatedAt,total:order.total,estimatedDeliveryAt:order.estimatedDeliveryAt||null,estimatedMinutes:order.estimatedMinutes??null,preparationStartedAt:order.preparationStartedAt||null}});}));
+ app.get('/api/v1/orders/:id/track',rateLimit({windowMs:60000,limit:30}),wrap(async(req,res)=>{if(!verifyTrackingToken(req.params.id,req.get('X-Order-Token')))fail(403,'Invalid tracking token');const order=await findRecord('orders',{id:req.params.id});if(!order)fail(404,'Order not found');res.json({data:{id:order.id,orderNumber:order.orderNumber||null,orderType:order.orderType||'delivery',scheduledAt:order.scheduledAt||null,branchId:order.branchId,status:order.status,createdAt:order.createdAt,updatedAt:order.updatedAt,total:order.total,estimatedDeliveryAt:order.estimatedDeliveryAt||null,estimatedMinutes:order.estimatedMinutes??null,preparationStartedAt:order.preparationStartedAt||null,cancellationReason:order.status==='cancelled'&&typeof order.cancellationReason==='string'?order.cancellationReason:null}});}));
  // Guest order lookup requires a secret generated at checkout. Existing orders are intentionally inaccessible to unauthenticated callers.
  app.get('/api/v1/orders/:id',auth,wrap(async(req,res)=>{const o=await findRecord('orders',{id:req.params.id});if(!o)fail(404,'Order not found');if(req.user.role!=='super_admin'&&!req.user.branchIds.includes(o.branchId))fail(403,'Access denied');res.json({data:o});}));
 
