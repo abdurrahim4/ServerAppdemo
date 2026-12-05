@@ -27,10 +27,10 @@ export async function priceOrder(body) {
   let product=products.find(p=>p.id===item.productId&&p.branchId===body.branchId&&!p.archived&&p.available);
   let groupList=groups;
   if(db){const assignment=await db.collection('branchProducts').findOne({branchId:body.branchId,productId:item.productId,available:true});
-    if(assignment){const master=await db.collection('productCatalog').findOne({id:item.productId,active:{$ne:false}});if(master){const size=item.size||'small';if(!['small','medium','large'].includes(size))throw new OrderError('Invalid size');product={...master,price:assignment.prices[size]/100,selectedSize:size};groupList=await db.collection('sharedOptionGroups').find({id:{$in:master.customizationGroupIds||[]}}).toArray();}}
+    if(assignment){const disabled=await db.collection('products').findOne({id:item.productId,branchId:body.branchId,$or:[{available:{$ne:true}},{archived:true}]},{projection:{_id:1}});if(disabled)throw Object.assign(new OrderError('Product unavailable for selected branch',409),{code:'PRODUCT_UNAVAILABLE'});const master=await db.collection('productCatalog').findOne({id:item.productId,active:{$ne:false}});if(master){const size=item.size||'small';if(!['small','medium','large'].includes(size))throw new OrderError('Invalid size');product={...master,price:assignment.prices[size]/100,selectedSize:size};groupList=await db.collection('sharedOptionGroups').find({id:{$in:master.customizationGroupIds||[]}}).toArray();}}
     if(!product){product=await db.collection('products').findOne({id:item.productId,branchId:body.branchId,available:true,archived:{$ne:true}});groupList=await db.collection('customization-groups').find({id:{$in:product?.customizationGroupIds||[]}}).toArray();}
   }
-  if(!product) throw new OrderError('Product unavailable for selected branch');
+  if(!product) throw Object.assign(new OrderError('Product unavailable for selected branch',409),{code:'PRODUCT_UNAVAILABLE'});
   if(!Number.isInteger(item.quantity)||item.quantity<1||item.quantity>30) throw new OrderError('Invalid quantity');
   const selections=item.selections||{};
   if(Object.keys(selections).some(id=>!product.customizationGroupIds.includes(id))) throw new OrderError('Unknown customization group');
