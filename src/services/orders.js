@@ -1,3 +1,4 @@
+import {eligiblePromotion} from './promotionEligibility.js';
 import {validSlot,minimumMet,requiredMin} from './orderRules.mjs';
 import {sendAdminPush} from './adminPush.js';
 import {awardLoyaltyForDeliveredOrder} from '../customerAccounts.js';
@@ -56,7 +57,20 @@ export async function createOrder(body,io){
  const now=new Date().toISOString();
  const deliveryFee=body.orderType==='pickup'?0:Number(body.delivery?.deliveryFee||0);
  const finalTotal=money(total+deliveryFee);
- const order={...(body.scheduledAt?{scheduledAt:body.scheduledAt}:{}),id:`DKB-${crypto.randomUUID()}`,orderType:body.orderType==='pickup'?'pickup':'delivery',branchId:body.branchId,customer:{name:body.customer.name.trim(),phone:body.customer.phone.trim(),address:String(body.customer.address||'').trim(),...(body.customer.email?{email:body.customer.email}:{}),...(body.customer.username?{username:body.customer.username}:{}),...(body.customer.mailingAddress?{mailingAddress:body.customer.mailingAddress}:{})},...(body.deliveryInstructions?{deliveryInstructions:body.deliveryInstructions}:{}),items,subtotal,vatTotal,deliveryFee,deliveryDistanceKm:body.orderType==='pickup'?null:(body.delivery?.distanceKm||null),deliveryPromotion:body.delivery?.promotion||null,total:finalTotal,currency:'PLN',customerId:body.customerId||null,paymentMethod:body.paymentMethod,status:'new',createdAt:now,updatedAt:now,history:[{status:'new',at:now}],cancellationReason:null};
+ let giftPromotion=null;
+ if(body.giftPromotionId){
+  if(storageMode()!=='mongodb-v2')throw new OrderError('Gift unavailable',409);
+  const db=await v2db();const p=await db.collection('delivery-promotions').findOne({id:body.giftPromotionId,version:2,type:'free_product',enabled:true});
+  const context={branchId:body.branchId,orderType:body.orderType,subtotal:total,distanceKm:body.delivery?.distanceKm,customerId:body.customerId};
+  if(!p||!eligiblePromotion(p,context))throw new OrderError('Gift promotion no longer eligible',409);
+  const mapping=p.gifts.find(g=>g.branchId===body.branchId);
+  const product=await findRecord('products',{id:mapping.productId,branchId:body.branchId});
+  if(!product||product.archived||!product.available||product.customizationGroupIds?.length)throw new OrderError('Gift product unavailable',409);
+  giftPromotion={id:p.id,name:p.name,productId:product.id,productName:structuredClone(product.name),quantity:1};
+  items.push({productId:product.id,name:structuredClone(product.name),categoryId:product.categoryId,categoryVatRate:0,quantity:1,basePrice:0,size:null,selections:[],unitSubtotal:0,unitVat:0,unitPrice:0,lineSubtotal:0,lineVat:0,lineTotal:0,instructions:'',promotionalGift:true});
+ }
+
+ const order={...(body.scheduledAt?{scheduledAt:body.scheduledAt}:{}),id:`DKB-${crypto.randomUUID()}`,orderType:body.orderType==='pickup'?'pickup':'delivery',branchId:body.branchId,customer:{name:body.customer.name.trim(),phone:body.customer.phone.trim(),address:String(body.customer.address||'').trim(),...(body.customer.email?{email:body.customer.email}:{}),...(body.customer.username?{username:body.customer.username}:{}),...(body.customer.mailingAddress?{mailingAddress:body.customer.mailingAddress}:{})},...(body.deliveryInstructions?{deliveryInstructions:body.deliveryInstructions}:{}),items,...(giftPromotion?{giftPromotion}:{}),subtotal,vatTotal,deliveryFee,deliveryDistanceKm:body.orderType==='pickup'?null:(body.delivery?.distanceKm||null),deliveryPromotion:body.delivery?.promotion||null,total:finalTotal,currency:'PLN',customerId:body.customerId||null,paymentMethod:body.paymentMethod,status:'new',createdAt:now,updatedAt:now,history:[{status:'new',at:now}],cancellationReason:null};
  const record=storageMode()==='mongodb-v2' ? await (async()=>{
   // Reward and order are committed atomically. A failed order cannot consume a reward.
   if(body.redeemReward && body.customerId){
